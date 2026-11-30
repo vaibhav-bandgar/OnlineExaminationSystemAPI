@@ -67,10 +67,16 @@ namespace OnlineExaminationSystemAPI.Auth
             ? null
             : reader.GetString(reader.GetOrdinal("PasswordHash")),
                     Role = reader.GetString(reader.GetOrdinal("Role")),
-                    CollegeId = reader.GetInt32(reader.GetOrdinal("CollegeId")),
+                    CollegeId = reader.IsDBNull(reader.GetOrdinal("CollegeId"))
+            ? 0
+            : reader.GetInt32(reader.GetOrdinal("CollegeId")),
                     FullName = reader.GetString(reader.GetOrdinal("FullName")),
-                    Status = reader.GetString(reader.GetOrdinal("Status")),
-                    MaxConcurrentDevices = reader.GetInt32(reader.GetOrdinal("MaxConcurrentDevices"))
+                    Status = reader.IsDBNull(reader.GetOrdinal("Status"))
+            ? "Pending"
+            : reader.GetString(reader.GetOrdinal("Status")),
+                    MaxConcurrentDevices = reader.IsDBNull(reader.GetOrdinal("MaxConcurrentDevices"))
+            ? 1
+            : reader.GetInt32(reader.GetOrdinal("MaxConcurrentDevices"))
                 };
             }
             catch(Exception ex)
