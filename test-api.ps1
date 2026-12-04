@@ -8,7 +8,11 @@ param(
     [string]$Email = "",
     [string]$Password = "",
     [string]$CollegeAdminEmail = "",
-    [string]$CollegeAdminPassword = ""
+    [string]$CollegeAdminPassword = "",
+    [string]$TeacherEmail = "",
+    [string]$TeacherPassword = "",
+    [string]$StudentEmail = "",
+    [string]$StudentPassword = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -310,6 +314,73 @@ Test-Case "TC-31: CollegeAdmin AuditLogs & Settings GET return 200" {
     $r1 = Invoke-Api -Method "GET" -Path "/api/collegeadmin/audit-logs?page=1&pageSize=20" -Headers $headers
     $r2 = Invoke-Api -Method "GET" -Path "/api/collegeadmin/settings" -Headers $headers
     if ($r1.StatusCode -ne 200 -or $r2.StatusCode -ne 200) { throw "AuditLogs or Settings GET failed" }
+}
+
+Test-Case "TC-32: CollegeAdmin Exams, Results & Excel/PDF export return 200" {
+    if ($null -eq $caToken) { return "SKIP" }
+    $headers = @{ Authorization = "Bearer $caToken" }
+    $r1 = Invoke-Api -Method "GET" -Path "/api/collegeadmin/exams" -Headers $headers
+    $r2 = Invoke-Api -Method "GET" -Path "/api/collegeadmin/results" -Headers $headers
+    $r3 = Invoke-Api -Method "GET" -Path "/api/collegeadmin/results/export?format=excel" -Headers $headers
+    $r4 = Invoke-Api -Method "GET" -Path "/api/collegeadmin/results/export?format=pdf" -Headers $headers
+    if ($r1.StatusCode -ne 200 -or $r2.StatusCode -ne 200 -or $r3.StatusCode -ne 200 -or $r4.StatusCode -ne 200) { throw "CollegeAdmin Academics endpoint failed" }
+}
+
+# --- Teacher Tests ---
+$trToken = $null
+Test-Case "TC-37: Teacher login & Dashboard return 200" {
+    if ([string]::IsNullOrWhiteSpace($TeacherEmail) -or [string]::IsNullOrWhiteSpace($TeacherPassword)) { return "SKIP" }
+    $res = Invoke-Api -Method "POST" -Path "/api/auth/login" -Body @{
+        email      = $TeacherEmail
+        password   = $TeacherPassword
+        deviceId   = "test-tr-device-1"
+        deviceName = "PowerShell-Test"
+    }
+    $json = $res.Content | ConvertFrom-Json
+    if (-not $json.success -or [string]::IsNullOrWhiteSpace($json.accessToken)) { throw "Teacher login failed: $($json.errorMessage)" }
+    $script:trToken = $json.accessToken
+    $dash = Invoke-Api -Method "GET" -Path "/api/teacher/dashboard" -Headers @{ Authorization = "Bearer $trToken" }
+    if ($dash.StatusCode -ne 200) { throw "Teacher dashboard failed" }
+}
+
+Test-Case "TC-38: Teacher Question Bank & Exams GET return 200" {
+    if ($null -eq $trToken) { return "SKIP" }
+    $headers = @{ Authorization = "Bearer $trToken" }
+    $r1 = Invoke-Api -Method "GET" -Path "/api/teacher/questions" -Headers $headers
+    $r2 = Invoke-Api -Method "GET" -Path "/api/teacher/exams" -Headers $headers
+    if ($r1.StatusCode -ne 200 -or $r2.StatusCode -ne 200) { throw "Teacher questions or exams GET failed" }
+}
+
+Test-Case "TC-40: Teacher Exam Results Excel & PDF export return 200" {
+    if ($null -eq $trToken) { return "SKIP" }
+    $headers = @{ Authorization = "Bearer $trToken" }
+    $examsRes = (Invoke-Api -Method "GET" -Path "/api/teacher/exams" -Headers $headers).Content | ConvertFrom-Json
+    if ($examsRes.exams.Count -eq 0) { return "SKIP" }
+    $eid = $examsRes.exams[0].examId
+    $r1 = Invoke-Api -Method "GET" -Path "/api/teacher/exams/$eid/results" -Headers $headers
+    $r2 = Invoke-Api -Method "GET" -Path "/api/teacher/exams/$eid/results/export?format=excel" -Headers $headers
+    $r3 = Invoke-Api -Method "GET" -Path "/api/teacher/exams/$eid/results/export?format=pdf" -Headers $headers
+    if ($r1.StatusCode -ne 200 -or $r2.StatusCode -ne 200 -or $r3.StatusCode -ne 200) { throw "Teacher results export failed" }
+}
+
+# --- Student Tests ---
+$stToken = $null
+Test-Case "TC-41: Student login, Dashboard, My Exams & Results return 200" {
+    if ([string]::IsNullOrWhiteSpace($StudentEmail) -or [string]::IsNullOrWhiteSpace($StudentPassword)) { return "SKIP" }
+    $res = Invoke-Api -Method "POST" -Path "/api/auth/login" -Body @{
+        email      = $StudentEmail
+        password   = $StudentPassword
+        deviceId   = "test-st-device-1"
+        deviceName = "PowerShell-Test"
+    }
+    $json = $res.Content | ConvertFrom-Json
+    if (-not $json.success -or [string]::IsNullOrWhiteSpace($json.accessToken)) { throw "Student login failed: $($json.errorMessage)" }
+    $script:stToken = $json.accessToken
+    $headers = @{ Authorization = "Bearer $stToken" }
+    $r1 = Invoke-Api -Method "GET" -Path "/api/student/dashboard" -Headers $headers
+    $r2 = Invoke-Api -Method "GET" -Path "/api/student/exams" -Headers $headers
+    $r3 = Invoke-Api -Method "GET" -Path "/api/student/results" -Headers $headers
+    if ($r1.StatusCode -ne 200 -or $r2.StatusCode -ne 200 -or $r3.StatusCode -ne 200) { throw "Student endpoints failed" }
 }
 
 Write-Host ""

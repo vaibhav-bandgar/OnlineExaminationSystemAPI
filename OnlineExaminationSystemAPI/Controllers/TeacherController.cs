@@ -530,6 +530,69 @@ namespace OnlineExaminationSystemAPI.Controllers
             return Ok(new { attempts });
         }
 
+        // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+        // GET /api/teacher/exams/{id}/results/export?format=excel|pdf|csv
+        // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+        [HttpGet("exams/{id}/results/export")]
+        public async Task<IActionResult> ExportExamResults(int id, [FromQuery] string format = "excel")
+        {
+            var collegeId = GetCollegeId();
+            if (collegeId == 0) return Unauthorized();
+
+            await using var conn = new SqlConnection(ConnStr);
+            await conn.OpenAsync();
+
+            string examTitle = $"Exam-{id}";
+            int passingMarks = 0;
+            await using (var ec = new SqlCommand("SELECT Title, PassingMarks FROM Exams WHERE ExamId=@eid AND CollegeId=@cid AND IsDeleted=0", conn))
+            {
+                ec.Parameters.AddWithValue("@eid", id);
+                ec.Parameters.AddWithValue("@cid", collegeId);
+                await using var er = await ec.ExecuteReaderAsync();
+                if (!await er.ReadAsync()) return NotFound();
+                examTitle = er.GetString(0);
+                passingMarks = er.GetInt32(1);
+            }
+
+            const string sql = @"
+                SELECT u.FirstName + ' ' + u.LastName AS StudentName, ISNULL(u.RollNumber,'') AS RollNumber,
+                       u.Email, ea.Score, ea.TotalMarks, ea.TabSwitchCount, ea.Status, ea.SubmittedAt
+                FROM ExamAttempts ea
+                INNER JOIN Users u ON u.UserId = ea.StudentUserId
+                WHERE ea.ExamId=@eid AND ea.CollegeId=@cid
+                ORDER BY ea.SubmittedAt DESC, ea.StartedAt DESC";
+
+            var cols = new[] { "Student", "Roll No", "Email", "Score", "Total Marks", "Result", "Tab Switches", "Status", "Submitted" };
+            var rows = new List<string[]>();
+
+            await using (var cmd = new SqlCommand(sql, conn))
+            {
+                cmd.Parameters.AddWithValue("@eid", id);
+                cmd.Parameters.AddWithValue("@cid", collegeId);
+                await using var r = await cmd.ExecuteReaderAsync();
+                while (await r.ReadAsync())
+                {
+                    int score = r.GetInt32(3);
+                    int total = r.GetInt32(4);
+                    rows.Add(new[]
+                    {
+                        r.GetString(0),
+                        r.GetString(1),
+                        r.GetString(2),
+                        score.ToString(),
+                        total.ToString(),
+                        score >= passingMarks ? "Passed" : "Failed",
+                        r.GetInt32(5).ToString(),
+                        r.GetString(6),
+                        r.IsDBNull(7) ? "" : r.GetDateTime(7).ToString("yyyy-MM-dd HH:mm")
+                    });
+                }
+            }
+
+            var file = ReportExportHelper.BuildExport($"{examTitle} Results", "ExamResults", $"exam-{id}-results", cols, rows, format);
+            return File(file.Content, file.ContentType, file.FileName);
+        }
+
         public record CreateQuestionRequest(string Subject, string? Topic, string? Difficulty, string? QuestionType, string QuestionText, string OptionA, string OptionB, string? OptionC, string? OptionD, string CorrectOption, int Marks, string? Explanation);
         public record BulkCreateQuestionsRequest(List<CreateQuestionRequest> Questions);
         public record SaveExamRequest(string Title, string Subject, string? Course, string? Semester, string? Description, int DurationMinutes, int PassingMarks, int AllowTabSwitchLimit, bool Publish, List<int> QuestionIds);

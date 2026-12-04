@@ -83,6 +83,8 @@ This document lists the test cases for the **OnlineExaminationSystem** (React + 
 | TC-43 | Tab-Switch Detection | `POST /api/student/attempts/{aid}/tab-switch` | Increments `TabSwitchCount` on `visibilitychange` and auto-submits if limit is reached. |
 | TC-44 | Submit & Result Review Mode | `POST /api/student/attempts/{aid}/submit`, `GET /api/student/results/{aid}` | Grades attempt, shows Pass/Fail score, and displays question-by-question review with explanations. |
 | TC-45 | Bulk Question CSV Upload | `POST /api/teacher/questions/bulk`, `/Teacher/Questions` | Parses CSV with quoted fields, imports valid questions, skips invalid rows, and returns `createdCount`/`skippedCount`. |
+| TC-46 | CollegeAdmin Exams Monitoring | `GET /api/collegeadmin/exams`, `POST /api/collegeadmin/exams/{id}/status`, `/CollegeAdmin/Exams` | Lists college-scoped exams with stats, status filters, and Publish/Close controls. |
+| TC-47 | CollegeAdmin & Teacher Results Export | `GET /api/collegeadmin/results`, `/api/collegeadmin/results/export`, `/api/teacher/exams/{id}/results/export` | Displays student scores, tab-switch flags, and downloads Excel (`.xls`), PDF (`.pdf`), or CSV (`.csv`). |
 
 ---
 

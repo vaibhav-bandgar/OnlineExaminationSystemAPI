@@ -61,7 +61,8 @@ namespace OnlineExaminationSystemAPI.Controllers
                     (SELECT COUNT(*) FROM Users WHERE CollegeId=@cid AND Role='Student') AS TotalStudents,
                     (SELECT COUNT(*) FROM Users WHERE CollegeId=@cid AND Role='Teacher') AS TotalTeachers,
                     (SELECT COUNT(*) FROM Users WHERE CollegeId=@cid AND Role IN ('Student','Teacher')
-                        AND Status=1) AS PendingApprovals";
+                        AND Status=1) AS PendingApprovals,
+                    (SELECT COUNT(*) FROM Exams WHERE CollegeId=@cid AND Status='Published' AND IsDeleted=0) AS ActiveExams";
 
             await using (var cmd = new SqlCommand(kpiSql, conn))
             {
@@ -72,6 +73,7 @@ namespace OnlineExaminationSystemAPI.Controllers
                     totalStudents = r.GetInt32(0);
                     totalTeachers = r.GetInt32(1);
                     pendingApprovals = r.GetInt32(2);
+                    activeExams = r.GetInt32(3);
                 }
             }
 
@@ -792,6 +794,249 @@ namespace OnlineExaminationSystemAPI.Controllers
 
             return Ok(new { message = "College settings updated." });
         }
+
+        // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+        // GET /api/collegeadmin/exams?status=&search=
+        // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+        [HttpGet("exams")]
+        public async Task<IActionResult> GetCollegeExams(
+            [FromQuery] string? status = null,
+            [FromQuery] string? search = null)
+        {
+            var collegeId = GetCollegeId();
+            if (collegeId == 0) return Unauthorized();
+
+            await using var conn = new SqlConnection(ConnStr);
+            await conn.OpenAsync();
+
+            var where = new List<string> { "e.CollegeId=@cid", "e.IsDeleted=0" };
+            if (!string.IsNullOrWhiteSpace(status) && status != "All")
+                where.Add("e.Status=@status");
+            if (!string.IsNullOrWhiteSpace(search))
+                where.Add("(e.Title LIKE @srch OR e.Subject LIKE @srch OR e.Course LIKE @srch OR u.FirstName+' '+u.LastName LIKE @srch)");
+
+            var sql = $@"
+                SELECT e.ExamId, e.Title, e.Subject, ISNULL(e.Course,'') AS Course, ISNULL(e.Semester,'') AS Semester,
+                       e.DurationMinutes, e.TotalMarks, e.PassingMarks, e.Status, e.AllowTabSwitchLimit, e.CreatedAt,
+                       ISNULL(u.FirstName + ' ' + u.LastName, 'Teacher') AS CreatedBy,
+                       (SELECT COUNT(*) FROM ExamQuestions eq WHERE eq.ExamId=e.ExamId) AS QuestionCount,
+                       (SELECT COUNT(*) FROM ExamAttempts ea WHERE ea.ExamId=e.ExamId AND ea.Status IN ('Submitted','AutoSubmitted')) AS AttemptCount
+                FROM Exams e
+                LEFT JOIN Users u ON u.UserId = e.CreatedByUserId
+                WHERE {string.Join(" AND ", where)}
+                ORDER BY e.CreatedAt DESC";
+
+            var exams = new List<object>();
+            int publishedCount = 0, draftCount = 0, closedCount = 0, totalSubmissions = 0;
+
+            await using (var cmd = new SqlCommand(sql, conn))
+            {
+                cmd.Parameters.AddWithValue("@cid", collegeId);
+                if (!string.IsNullOrWhiteSpace(status) && status != "All") cmd.Parameters.AddWithValue("@status", status);
+                if (!string.IsNullOrWhiteSpace(search)) cmd.Parameters.AddWithValue("@srch", $"%{search}%");
+
+                await using var r = await cmd.ExecuteReaderAsync();
+                while (await r.ReadAsync())
+                {
+                    var st = r["Status"].ToString()!;
+                    var attempts = r.GetInt32(r.GetOrdinal("AttemptCount"));
+                    if (st == "Published") publishedCount++;
+                    else if (st == "Closed") closedCount++;
+                    else draftCount++;
+                    totalSubmissions += attempts;
+
+                    exams.Add(new
+                    {
+                        examId = r.GetInt32(0),
+                        title = r["Title"].ToString()!,
+                        subject = r["Subject"].ToString()!,
+                        course = r["Course"].ToString()!,
+                        semester = r["Semester"].ToString()!,
+                        durationMinutes = r.GetInt32(r.GetOrdinal("DurationMinutes")),
+                        totalMarks = r.GetInt32(r.GetOrdinal("TotalMarks")),
+                        passingMarks = r.GetInt32(r.GetOrdinal("PassingMarks")),
+                        status = st,
+                        allowTabSwitchLimit = r.GetInt32(r.GetOrdinal("AllowTabSwitchLimit")),
+                        createdBy = r["CreatedBy"].ToString()!,
+                        questionCount = r.GetInt32(r.GetOrdinal("QuestionCount")),
+                        attemptCount = attempts,
+                        createdAt = r.GetDateTime(r.GetOrdinal("CreatedAt"))
+                    });
+                }
+            }
+
+            return Ok(new
+            {
+                stats = new
+                {
+                    totalExams = exams.Count,
+                    publishedExams = publishedCount,
+                    draftExams = draftCount,
+                    closedExams = closedCount,
+                    totalSubmissions
+                },
+                exams
+            });
+        }
+
+        // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+        // POST /api/collegeadmin/exams/{examId}/status
+        // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+        [HttpPost("exams/{examId}/status")]
+        public async Task<IActionResult> SetCollegeExamStatus(int examId, [FromBody] SetStatusRequest req)
+        {
+            var collegeId = GetCollegeId();
+            if (collegeId == 0) return Unauthorized();
+            if (req.Status is not ("Draft" or "Published" or "Closed"))
+                return BadRequest(new { message = "Invalid exam status." });
+
+            await using var conn = new SqlConnection(ConnStr);
+            await conn.OpenAsync();
+
+            await using var cmd = new SqlCommand("UPDATE Exams SET Status=@s WHERE ExamId=@eid AND CollegeId=@cid AND IsDeleted=0", conn);
+            cmd.Parameters.AddWithValue("@s", req.Status);
+            cmd.Parameters.AddWithValue("@eid", examId);
+            cmd.Parameters.AddWithValue("@cid", collegeId);
+            if (await cmd.ExecuteNonQueryAsync() == 0)
+                return NotFound(new { message = "Exam not found in this college." });
+
+            await _audit.LogAsync("CollegeAdmin Exams", $"ExamId={examId} status set to {req.Status} CollegeId={collegeId}", "Success");
+            return Ok(new { message = $"Exam status updated to {req.Status}." });
+        }
+
+        // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+        // GET /api/collegeadmin/results?examId=&search=
+        // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+        [HttpGet("results")]
+        public async Task<IActionResult> GetCollegeResults(
+            [FromQuery] int? examId = null,
+            [FromQuery] string? search = null)
+        {
+            var collegeId = GetCollegeId();
+            if (collegeId == 0) return Unauthorized();
+
+            await using var conn = new SqlConnection(ConnStr);
+            await conn.OpenAsync();
+
+            var examList = new List<object>();
+            await using (var eCmd = new SqlCommand("SELECT ExamId, Title FROM Exams WHERE CollegeId=@cid AND IsDeleted=0 ORDER BY CreatedAt DESC", conn))
+            {
+                eCmd.Parameters.AddWithValue("@cid", collegeId);
+                await using var er = await eCmd.ExecuteReaderAsync();
+                while (await er.ReadAsync())
+                    examList.Add(new { examId = er.GetInt32(0), title = er.GetString(1) });
+            }
+
+            var (results, passCount, avgPct, flaggedCount) = await QueryCollegeResults(conn, collegeId, examId, search);
+
+            return Ok(new
+            {
+                stats = new
+                {
+                    totalAttempts = results.Count,
+                    passCount,
+                    avgPct,
+                    flaggedCount
+                },
+                exams = examList,
+                results
+            });
+        }
+
+        // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+        // GET /api/collegeadmin/results/export?examId=&search=&format=excel|pdf|csv
+        // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+        [HttpGet("results/export")]
+        public async Task<IActionResult> ExportCollegeResults(
+            [FromQuery] int? examId = null,
+            [FromQuery] string? search = null,
+            [FromQuery] string format = "excel")
+        {
+            var collegeId = GetCollegeId();
+            if (collegeId == 0) return Unauthorized();
+
+            await using var conn = new SqlConnection(ConnStr);
+            await conn.OpenAsync();
+
+            var (results, _, _, _) = await QueryCollegeResults(conn, collegeId, examId, search);
+            var cols = new[] { "Student", "Roll No", "Email", "Exam", "Subject", "Score", "Total Marks", "Result", "Tab Switches", "Status", "Submitted" };
+            var rows = results.Select(r => new[]
+            {
+                r.StudentName, r.RollNumber, r.Email, r.ExamTitle, r.Subject,
+                r.Score.ToString(), r.TotalMarks.ToString(), r.Passed ? "Passed" : "Failed",
+                r.TabSwitchCount.ToString(), r.Status, r.SubmittedAt?.ToString("yyyy-MM-dd HH:mm") ?? ""
+            }).ToList();
+
+            var file = ReportExportHelper.BuildExport("College Exam Results", "Results", "college-results", cols, rows, format);
+            return File(file.Content, file.ContentType, file.FileName);
+        }
+
+        private static async Task<(List<CollegeResultRow> Rows, int PassCount, double AvgPct, int FlaggedCount)> QueryCollegeResults(
+            SqlConnection conn, int collegeId, int? examId, string? search)
+        {
+            var where = new List<string> { "ea.CollegeId=@cid", "ea.Status IN ('Submitted','AutoSubmitted')" };
+            if (examId.HasValue && examId.Value > 0) where.Add("ea.ExamId=@eid");
+            if (!string.IsNullOrWhiteSpace(search))
+                where.Add("(u.FirstName+' '+u.LastName LIKE @srch OR u.Email LIKE @srch OR u.RollNumber LIKE @srch OR e.Title LIKE @srch OR e.Subject LIKE @srch)");
+
+            var sql = $@"
+                SELECT ea.AttemptId, ea.ExamId, e.Title AS ExamTitle, e.Subject,
+                       u.FirstName + ' ' + u.LastName AS StudentName, u.Email, ISNULL(u.RollNumber,'') AS RollNumber,
+                       ea.Score, ea.TotalMarks, e.PassingMarks, ea.TabSwitchCount, ea.Status, ea.SubmittedAt
+                FROM ExamAttempts ea
+                INNER JOIN Exams e ON e.ExamId = ea.ExamId
+                INNER JOIN Users u ON u.UserId = ea.StudentUserId
+                WHERE {string.Join(" AND ", where)}
+                ORDER BY ea.SubmittedAt DESC";
+
+            var rows = new List<CollegeResultRow>();
+            int passCount = 0, flaggedCount = 0;
+            double pctSum = 0;
+
+            await using var cmd = new SqlCommand(sql, conn);
+            cmd.Parameters.AddWithValue("@cid", collegeId);
+            if (examId.HasValue && examId.Value > 0) cmd.Parameters.AddWithValue("@eid", examId.Value);
+            if (!string.IsNullOrWhiteSpace(search)) cmd.Parameters.AddWithValue("@srch", $"%{search}%");
+
+            await using var r = await cmd.ExecuteReaderAsync();
+            while (await r.ReadAsync())
+            {
+                int score = r.GetInt32(r.GetOrdinal("Score"));
+                int total = r.GetInt32(r.GetOrdinal("TotalMarks"));
+                int passing = r.GetInt32(r.GetOrdinal("PassingMarks"));
+                int tabs = r.GetInt32(r.GetOrdinal("TabSwitchCount"));
+                bool passed = score >= passing;
+                if (passed) passCount++;
+                if (tabs > 0) flaggedCount++;
+                if (total > 0) pctSum += (score * 100.0) / total;
+
+                rows.Add(new CollegeResultRow(
+                    r.GetInt32(0),
+                    r.GetInt32(1),
+                    r["ExamTitle"].ToString()!,
+                    r["Subject"].ToString()!,
+                    r["StudentName"].ToString()!,
+                    r["Email"].ToString()!,
+                    r["RollNumber"].ToString()!,
+                    score,
+                    total,
+                    passing,
+                    passed,
+                    tabs,
+                    r["Status"].ToString()!,
+                    r["SubmittedAt"] == DBNull.Value ? null : Convert.ToDateTime(r["SubmittedAt"])
+                ));
+            }
+
+            var avgPct = rows.Count > 0 ? Math.Round(pctSum / rows.Count, 1) : 0;
+            return (rows, passCount, avgPct, flaggedCount);
+        }
+
+        public record CollegeResultRow(
+            int AttemptId, int ExamId, string ExamTitle, string Subject,
+            string StudentName, string Email, string RollNumber,
+            int Score, int TotalMarks, int PassingMarks, bool Passed,
+            int TabSwitchCount, string Status, DateTime? SubmittedAt);
 
         public record SetStatusRequest(string Status);
         public record CreateTeacherRequest(string FirstName, string LastName, string Email, string? Department, string? EmployeeCode, string? Phone, string? Password);
