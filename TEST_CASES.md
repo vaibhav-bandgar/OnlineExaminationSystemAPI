@@ -85,6 +85,8 @@ This document lists the test cases for the **OnlineExaminationSystem** (React + 
 | TC-45 | Bulk Question CSV Upload | `POST /api/teacher/questions/bulk`, `/Teacher/Questions` | Parses CSV with quoted fields, imports valid questions, skips invalid rows, and returns `createdCount`/`skippedCount`. |
 | TC-46 | CollegeAdmin Exams Monitoring | `GET /api/collegeadmin/exams`, `POST /api/collegeadmin/exams/{id}/status`, `/CollegeAdmin/Exams` | Lists college-scoped exams with stats, status filters, and Publish/Close controls. |
 | TC-47 | CollegeAdmin & Teacher Results Export | `GET /api/collegeadmin/results`, `/api/collegeadmin/results/export`, `/api/teacher/exams/{id}/results/export` | Displays student scores, tab-switch flags, and downloads Excel (`.xls`), PDF (`.pdf`), or CSV (`.csv`). |
+| TC-48 | Global Platform Branding | `GET /api/platform/branding`, `/SuperAdmin/Settings` | Updating `platformName` and uploading a logo in SuperAdmin Settings persists to `PlatformSettings` and updates Sidebars, Login, Register, Forgot Password, and document title across all pages. |
+| TC-49 | User Profile & Student Performance | `GET/PUT /api/profile`, `POST /api/profile/change-password`, `/Student/Performance`, `/Student/Settings` | Every role (`SuperAdmin`, `CollegeAdmin`, `Teacher`, `Student`) can edit own profile and change password; Student has 5 tabs including Performance analytics. |
 
 ---
 

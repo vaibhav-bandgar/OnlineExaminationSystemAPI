@@ -380,7 +380,15 @@ Test-Case "TC-41: Student login, Dashboard, My Exams & Results return 200" {
     $r1 = Invoke-Api -Method "GET" -Path "/api/student/dashboard" -Headers $headers
     $r2 = Invoke-Api -Method "GET" -Path "/api/student/exams" -Headers $headers
     $r3 = Invoke-Api -Method "GET" -Path "/api/student/results" -Headers $headers
-    if ($r1.StatusCode -ne 200 -or $r2.StatusCode -ne 200 -or $r3.StatusCode -ne 200) { throw "Student endpoints failed" }
+    $r4 = Invoke-Api -Method "GET" -Path "/api/profile" -Headers $headers
+    if ($r1.StatusCode -ne 200 -or $r2.StatusCode -ne 200 -or $r3.StatusCode -ne 200 -or $r4.StatusCode -ne 200) { throw "Student or profile endpoints failed" }
+}
+
+Test-Case "TC-48: Public Platform Branding GET returns 200" {
+    $res = Invoke-Api -Method "GET" -Path "/api/platform/branding"
+    if ($res.StatusCode -ne 200) { throw "Expected 200, got $($res.StatusCode)" }
+    $json = $res.Content | ConvertFrom-Json
+    if ([string]::IsNullOrWhiteSpace($json.platformName)) { throw "Missing platformName" }
 }
 
 Write-Host ""
